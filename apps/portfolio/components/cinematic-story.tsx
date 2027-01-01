@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { Canvas, useFrame, useLoader } from "@react-three/fiber";
+import { Canvas, useFrame } from "@react-three/fiber";
 import { ACESFilmicToneMapping, AdditiveBlending, BufferGeometry, DataTexture, DoubleSide, Float32BufferAttribute, LinearFilter, LinearMipmapLinearFilter, MathUtils, RepeatWrapping, SRGBColorSpace, InstancedMesh, Mesh, Object3D, IcosahedronGeometry, MeshStandardMaterial, Points, PointsMaterial, Vector2, Vector3, CatmullRomCurve3, Color, TextureLoader, type Texture, type PointLight } from "three";
-import { Component, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ReactNode, Suspense, use, useEffect, useMemo, useRef, useState } from "react";
 
 import limestone from "./cave/limestone.webp";
 import relief from "./cave/relief.webp";
@@ -177,20 +177,29 @@ function caveSurfacePoint(t: number, angle: number): [number, number] {
 
 type RockMaps = { color: Texture; normal: Texture; roughness: Texture };
 
-function useLimestone(): RockMaps {
-  // Static imports include the correct base path in the GitHub Pages export.
-  const textures = useLoader(TextureLoader, [limestone.src, relief.src, damp.src]);
-  return useMemo(() => {
-    const color = textures[0]!;
-    color.colorSpace = SRGBColorSpace;
-    for (const texture of textures) {
-      texture.wrapS = texture.wrapT = RepeatWrapping;
-      texture.minFilter = LinearMipmapLinearFilter;
-      texture.anisotropy = 2;
-      texture.needsUpdate = true;
-    }
-    return { color, normal: textures[1]!, roughness: textures[2]! };
-  }, [textures]);
+// Keep all maps in the same Three.js installation as the materials. A
+// single promise survives Suspense retries and remounts after motion changes.
+let stoneMaps: Promise<RockMaps> | undefined;
+
+async function loadLimestone(): Promise<RockMaps> {
+  const loader = new TextureLoader();
+  const [color, normal, roughness] = await Promise.all([
+    loader.loadAsync(limestone.src),
+    loader.loadAsync(relief.src),
+    loader.loadAsync(damp.src),
+  ]);
+  color.colorSpace = SRGBColorSpace;
+  for (const texture of [color, normal, roughness]) {
+    texture.wrapS = texture.wrapT = RepeatWrapping;
+    texture.minFilter = LinearMipmapLinearFilter;
+    texture.anisotropy = 2;
+    texture.needsUpdate = true;
+  }
+  return { color, normal, roughness };
+}
+
+function getLimestone() {
+  return stoneMaps ??= loadLimestone();
 }
 
 function CaveRocks({ maps }: { maps: RockMaps }) {
@@ -854,7 +863,8 @@ function CaveLightShafts() {
     return geometry;
   }, []);
   return (
-    <mesh geometry={volume} position={[1.25, .89, 7.55]} rotation={[0, 0, -.67]} renderOrder={2}>
+    <mesh position={[1.25, .89, 7.55]} rotation={[0, 0, -.67]} renderOrder={2}>
+      <primitive object={volume} attach="geometry" />
       <shaderMaterial
         transparent depthWrite={false} blending={AdditiveBlending}
         vertexShader={`
@@ -960,7 +970,7 @@ function CaveEntranceMist() {
 }
 
 function CaveTunnel() {
-  const branchMaps = useLimestone();
+  const branchMaps = use(getLimestone());
   const branchMaterial = useMemo(() => {
     const stone = new MeshStandardMaterial({
       color: "#d9d6ce",
@@ -1033,11 +1043,6 @@ function Talus({ maps }: { maps: RockMaps }) {
 function World({ progressRef, branchChoice }: { progressRef: ProgressRef; branchChoice: { current: "left" | "right" | null } }) {
   const key = useRef<PointLight>(null);
   const rim = useRef<PointLight>(null);
-  const lightTarget = useMemo(() => {
-    const target = new Object3D();
-    target.position.set(-.1, -1.56, 7.6);
-    return target;
-  }, []);
   const [shadowSize] = useState(() => window.innerWidth >= 1920 ? 2048 : 1024);
   // Smooth the branch route itself, not only the lens direction. A choice
   // therefore becomes a gradual steering input rather than a one-frame jump.
@@ -1120,8 +1125,12 @@ function World({ progressRef, branchChoice }: { progressRef: ProgressRef; branch
       <ambientLight intensity={.09} color="#bdd9ff" />
       {/* Cold skylight grazes the wet ledges. Only the entrance key casts
           shadows. Its frustum is concentrated on the first chamber. */}
-      <primitive object={lightTarget} />
-      <spotLight target={lightTarget} position={[2.25, 2.15, 7.35]} intensity={84} angle={.82}
+      <spotLight
+        onUpdate={(light) => {
+          light.target.position.set(-.1, -1.56, 7.6);
+          light.target.updateMatrixWorld();
+        }}
+        position={[2.25, 2.15, 7.35]} intensity={84} angle={.82}
         distance={12} decay={2} penumbra={.78} color="#aedaff"
         castShadow shadow-autoUpdate={false} shadow-needsUpdate={true}
         shadow-mapSize-width={shadowSize}
