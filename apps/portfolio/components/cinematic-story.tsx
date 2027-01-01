@@ -1,9 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { Canvas, useFrame } from "@react-three/fiber";
-import { ACESFilmicToneMapping, AdditiveBlending, BufferGeometry, DataTexture, DoubleSide, Float32BufferAttribute, LinearFilter, LinearMipmapLinearFilter, MathUtils, RepeatWrapping, SRGBColorSpace, type Group, InstancedMesh, Mesh, Object3D, IcosahedronGeometry, MeshStandardMaterial, MeshPhysicalMaterial, Points, PointsMaterial, Vector2, Vector3, CatmullRomCurve3, Color, CylinderGeometry } from "three";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Canvas, useFrame, useLoader } from "@react-three/fiber";
+import { ACESFilmicToneMapping, AdditiveBlending, BufferGeometry, DataTexture, DoubleSide, Float32BufferAttribute, LinearFilter, LinearMipmapLinearFilter, MathUtils, RepeatWrapping, SRGBColorSpace, InstancedMesh, Mesh, Object3D, IcosahedronGeometry, MeshStandardMaterial, Points, PointsMaterial, Vector2, Vector3, CatmullRomCurve3, Color, TextureLoader, type Texture, type PointLight } from "three";
+import { Component, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
+
+import limestone from "./cave/limestone.webp";
+import relief from "./cave/relief.webp";
+import damp from "./cave/damp.webp";
+import grotto from "./cave/grotto.webp";
+import { projectStone } from "./cave/stone";
+import { EntrancePool } from "./cave/pool";
 
 type ProgressRef = { current: number };
 
@@ -35,16 +42,6 @@ function noise3(x: number, y: number, z: number): number {
   return MathUtils.lerp(MathUtils.lerp(x00, x10, fy), MathUtils.lerp(x01, x11, fy), fz);
 }
 
-function noise2(x: number, y: number): number {
-  const x0 = Math.floor(x);
-  const y0 = Math.floor(y);
-  const fx = fadeNoise(x - x0);
-  const fy = fadeNoise(y - y0);
-  const a = MathUtils.lerp(hash3(x0, y0, 0), hash3(x0 + 1, y0, 0), fx);
-  const b = MathUtils.lerp(hash3(x0, y0 + 1, 0), hash3(x0 + 1, y0 + 1, 0), fx);
-  return MathUtils.lerp(a, b, fy);
-}
-
 function caveCenter(t: number): [number, number] {
   // A wider, more deliberate route: bends are part of the rock volume, not
   // just a banking camera laid over a straight corridor.
@@ -65,7 +62,7 @@ function caveRadiusAt(t: number): number {
   };
   // Broad rooms alternate with deliberately pinched rock gates. A radius
   // envelope like this creates visible changes in scale instead of one tube.
-  return 2.58
+  return 2.58 + 1.28 * bell(-0.036, 0.047)
     + 1.12 * bell(0.205, 0.075)
     + 1.72 * bell(0.565, 0.092)
     + 0.82 * bell(0.805, 0.062)
@@ -144,216 +141,59 @@ function caveBeddingRelief(t: number, aroundX: number, aroundY: number, coarse: 
   // Their phase drifts with the local rock mass, avoiding clean repeating rings.
   const phaseWarp = noise3(aroundX * 2.2 + 4.7, aroundY * 2.2 - 6.1, t * 11.5);
   const phase = t * 28 + aroundY * 2.65 + coarse * 1.9 + medium * 0.5 + phaseWarp * 0.9;
-  const bedWave = Math.sin(phase) * 0.014;
+  const bedWave = Math.sin(phase) * 0.055;
   const chippedEdge = Math.pow(Math.max(0, Math.cos(phase + phaseWarp * 0.45)), 8)
-    * (0.018 + Math.abs(aroundX) * 0.012);
-  return bedWave + chippedEdge;
+    * (0.085 + Math.abs(aroundX) * 0.065);
+  const ledge = Math.sin(aroundY * 21 + t * 17 + phaseWarp * 2 + medium);
+  return bedWave + chippedEdge + Math.tanh(ledge * 3) * 0.068;
 }
 
-function caveSurfacePoint(t: number, angle: number): [number, number] {
-  const [cx, cy] = caveCenter(t);
-  const radiusAt = caveRadiusAt(t);
+// Sample the same surface for the shell, debris, formations and fork.
+function limestoneAt(t: number, angle: number, cx: number, cy: number, radiusAt: number) {
   const aroundX = Math.cos(angle);
   const aroundY = Math.sin(angle);
   const coarse = noise3(aroundX * 1.7 + 8, aroundY * 1.7 - 4, t * 7.5);
   const medium = noise3(aroundX * 5.2 - 2, aroundY * 5.2 + 6, t * 23);
   const fine = noise3(aroundX * 15.5, aroundY * 15.5, t * 48);
+  const micro = noise3(aroundX * 31 + 4.7, aroundY * 31 - 2.6, t * 91);
   const angularBreakup = noise3(aroundX * 3.1 + t * 1.2, aroundY * 3.1, t * 14);
   const beddingRelief = caveBeddingRelief(t, aroundX, aroundY, coarse, medium);
-  const radius = radiusAt * (1 + coarse * 0.145 + medium * 0.064 + angularBreakup * 0.038)
-    + caveAlcoveAt(t, angle) + caveShelfAt(t, angle) + caveOverhangAt(t, angle) + beddingRelief + fine * 0.045;
-  const floorRidge = Math.max(0, -aroundY) * Math.sin(t * 31 + aroundX * 5.7 + coarse) * 0.105;
-  return [
-    cx + aroundX * radius * (0.98 + medium * 0.045),
-    cy + aroundY * radius * (aroundY >= 0 ? 1.08 : 0.73) + floorRidge,
-  ];
+  const radius = radiusAt * (1 + coarse * 0.21 + medium * 0.095 + angularBreakup * 0.038)
+    + caveAlcoveAt(t, angle) + caveShelfAt(t, angle) + caveOverhangAt(t, angle) + beddingRelief + fine * 0.095 + micro * 0.048;
+  const floorRidge = Math.max(0, -aroundY) * (
+      Math.sin(t * 31 + aroundX * 5.7 + coarse) * .105
+      + Math.exp(-(((t - .22) / .039) ** 2)) * 1.42
+    );
+  const x = cx + aroundX * radius * (1.04 + medium * 0.075) + 9 * MathUtils.smoothstep(t, 1, 1.19);
+  const y = cy + aroundY * radius * (aroundY >= 0 ? 1.08 : 0.73) + floorRidge;
+  return { x, y, coarse, medium, fine, micro };
 }
 
-function makeRockTextures(size = 1024): { color: DataTexture; height: DataTexture; normal: DataTexture; roughness: DataTexture } {
-  const colorData = new Uint8Array(size * size * 4);
-  const heightData = new Uint8Array(size * size * 4);
-  const roughnessData = new Uint8Array(size * size * 4);
-
-  // A tileable Voronoi fracture field creates thin, irregular cracks in the
-  // limestone. Jitter is precomputed so the per-pixel texture pass stays light.
-  const crackCellSize = size / 8; // keep the same geological scale at every texture resolution
-  const crackGridCount = size / crackCellSize;
-  const crackSites = new Float32Array(crackGridCount * crackGridCount * 2);
-  for (let gy = 0; gy < crackGridCount; gy++) {
-    for (let gx = 0; gx < crackGridCount; gx++) {
-      const site = (gy * crackGridCount + gx) * 2;
-      crackSites[site] = 0.18 + hash01(gx * 53.17 + gy * 17.91 + 1.2) * 0.64;
-      crackSites[site + 1] = 0.18 + hash01(gx * 29.73 + gy * 67.31 + 8.4) * 0.64;
-    }
-  }
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const broad = noise2(x / 118, y / 118);
-      const mid = noise2(x / 39, y / 39);
-      const fine = noise2(x / 11, y / 11);
-      const grain = noise2(x / 3.2, y / 3.2);
-      const bedding = Math.sin(y / 27 + noise2(x / 58, y / 43) * 2.4) * 0.07;
-      const pore = noise2(x / 1.6, y / 1.6) * 0.035;
-      // Hairline fractures and small solution pits add close-up scale cues.
-      const hairline = Math.pow(Math.max(0, Math.sin(x * 0.061 + noise2(x / 22, y / 17) * 2.8) * Math.sin(y * 0.047 + noise2(x / 19, y / 31) * 2.2)), 18);
-      const solutionPits = Math.pow(Math.max(0, noise2(x / 2.4 + 19, y / 2.4 - 7) - 0.56), 2) * 0.16;
-
-      // Find the two closest fracture sites in a wrapping 3x3 cell window.
-      // The difference between their distances isolates narrow, chipped seams.
-      const cellX = x / crackCellSize;
-      const cellY = y / crackCellSize;
-      const gx0 = Math.floor(cellX);
-      const gy0 = Math.floor(cellY);
-      let nearestDistanceSq = Infinity;
-      let secondNearestDistanceSq = Infinity;
-      for (let oy = -1; oy <= 1; oy++) {
-        for (let ox = -1; ox <= 1; ox++) {
-          const gx = gx0 + ox;
-          const gy = gy0 + oy;
-          const wrappedX = (gx % crackGridCount + crackGridCount) % crackGridCount;
-          const wrappedY = (gy % crackGridCount + crackGridCount) % crackGridCount;
-          const site = (wrappedY * crackGridCount + wrappedX) * 2;
-          const siteX = gx + (crackSites[site] ?? 0.5);
-          const siteY = gy + (crackSites[site + 1] ?? 0.5);
-          const dx = cellX - siteX;
-          const dy = cellY - siteY;
-          const distanceSq = dx * dx + dy * dy;
-          if (distanceSq < nearestDistanceSq) {
-            secondNearestDistanceSq = nearestDistanceSq;
-            nearestDistanceSq = distanceSq;
-          } else if (distanceSq < secondNearestDistanceSq) {
-            secondNearestDistanceSq = distanceSq;
-          }
-        }
-      }
-      // Only take square roots once per texel, not once per candidate site.
-      const distanceGap = Math.sqrt(secondNearestDistanceSq) - Math.sqrt(nearestDistanceSq);
-      const crackEdge = Math.pow(MathUtils.clamp(1 - distanceGap / (1.9 / crackCellSize), 0, 1), 1.35);
-
-      // Irregular damp patches read as seepage stains, not a glossy wet shader.
-      const damp = Math.pow(MathUtils.clamp((noise2(x / 73 + 6.4, y / 101 - 3.2) - 0.05) * 1.55, 0, 1), 1.5);
-
-      // Thin, wavy mineral beds break up the generic noise look and give the
-      // limestone a believable sedimentary structure without regular stripes.
-      const strataSignal = Math.sin(y / 18 + noise2(x / 88, y / 62) * 3.6 + broad * 1.2);
-      const strata = Math.sign(strataSignal) * Math.pow(Math.abs(strataSignal), 9) * 0.075;
-      // Water tracks run downslope through porous bands; they are long and
-      // broken rather than circular, helping the texture read as a cave wall.
-      const flowLineSignal = Math.sin(x * 0.115 + broad * 2.7 + mid * 0.8);
-      const seepageTrail = Math.pow(Math.max(0, flowLineSignal), 12) * (0.22 + damp * 0.78);
-      // Fine, broken calcite seams: thin branching-looking mineral traces that
-      // follow the noise field instead of reading as straight decorative lines.
-      const calciteSignal = Math.sin(x / 31 + noise2(x / 47, y / 71) * 2.4 + broad * 1.3 + mid * 0.55);
-      const calciteVein = Math.pow(MathUtils.clamp(1 - Math.abs(calciteSignal) / 0.19, 0, 1), 2)
-        * MathUtils.clamp((mid + 0.34) * 1.35, 0, 1)
-        * (0.72 + fine * 0.28);
-      const ironOxide = Math.pow(MathUtils.clamp((noise2(x / 79 - 11, y / 91 + 6) - 0.44) * 1.8, 0, 1), 1.6);
-      const value = MathUtils.clamp(0.5 + broad * 0.24 + mid * 0.15 + fine * 0.075 + grain * 0.035 + bedding + pore + solutionPits + strata * 0.22 + calciteVein * 0.035 - crackEdge * 0.045 - damp * 0.025 - hairline * 0.018, 0, 1);
-      // Erosion pockets and scallops cluster along broken limestone bedding.
-      const scallop = Math.pow(MathUtils.clamp((noise2(x / 10.5 + broad * 1.6, y / 8.2 - mid * 1.4) - 0.12) * 1.6, 0, 1), 1.7) * (0.35 + Math.abs(strataSignal) * 0.65);
-      const solutionPocket = Math.pow(MathUtils.clamp((noise2(x / 5.8 + 21.3, y / 6.7 - 14.1) - 0.28) * 1.9, 0, 1), 2);
-      const i = (y * size + x) * 4;
-
-      // Crack edges darken slightly while seepage cools and stains the stone.
-      // The exact same fracture field is also cut into the height map below.
-      colorData[i] = Math.round(MathUtils.clamp(39 + value * 37 + strata * 34 + calciteVein * 10 + ironOxide * 13 - crackEdge * 10 - damp * 5 - seepageTrail * 7, 0, 255));
-      colorData[i + 1] = Math.round(MathUtils.clamp(35 + value * 32 + strata * 24 + calciteVein * 8 + ironOxide * 3 - crackEdge * 8 - damp * 3 - seepageTrail * 5, 0, 255));
-      // Fine iron/mineral flecks add subtle warm/cool variation, not obvious speckles.
-      const mineralTint = Math.max(0, noise2(x / 21 + 17.2, y / 33 - 5.1) - 0.16) * 7;
-      colorData[i + 2] = Math.round(MathUtils.clamp(31 + value * 29 + strata * 14 - crackEdge * 7 + damp * 1.5 - mineralTint * 0.24, 0, 255));
-      colorData[i] = Math.round(MathUtils.clamp((colorData[i] ?? 0) + mineralTint, 0, 255));
-      colorData[i + 3] = 255;
-
-      // Moisture changes the response to light: damp seams are smoother, while
-      // dry exposed limestone stays chalky and highly rough.
-      const wetFilm = Math.pow(MathUtils.clamp((noise2(x / 24 - 7, y / 29 + 4) - 0.16) * 1.8, 0, 1), 2) * damp;
-      const roughness = MathUtils.clamp(0.94 - damp * 0.43 - wetFilm * 0.12 - seepageTrail * 0.08 + crackEdge * 0.04 + grain * 0.035, 0.32, 1);
-      const roughnessByte = Math.round(roughness * 255);
-      roughnessData[i] = roughnessByte;
-      roughnessData[i + 1] = roughnessByte;
-      roughnessData[i + 2] = roughnessByte;
-      roughnessData[i + 3] = 255;
-
-      const relief = MathUtils.clamp(0.5 + broad * 0.25 + mid * 0.2 + fine * 0.11 + grain * 0.06 + bedding + strata * 0.58 + calciteVein * 0.045 - scallop * 0.065 - solutionPocket * 0.055 - crackEdge * 0.12 - damp * 0.02, 0, 1);
-      const h = Math.round(255 * relief);
-      heightData[i] = h;
-      heightData[i + 1] = h;
-      heightData[i + 2] = h;
-      heightData[i + 3] = 255;
-    }
-  }
-
-  // Derive a tangent-space normal map from the same high-frequency relief.
-  // This catches grazing light across pores and fracture edges far better than
-  // a bump map alone, while keeping all material data generated locally.
-  const normalData = new Uint8Array(size * size * 4);
-  const normalStrength = 3.2;
-  for (let y = 0; y < size; y++) {
-    const up = ((y - 1 + size) % size) * size * 4;
-    const down = ((y + 1) % size) * size * 4;
-    for (let x = 0; x < size; x++) {
-      const left = (y * size + (x - 1 + size) % size) * 4;
-      const right = (y * size + (x + 1) % size) * 4;
-      const index = (y * size + x) * 4;
-      const dx = ((heightData[right] ?? 128) - (heightData[left] ?? 128)) / 255 * normalStrength;
-      const dy = ((heightData[down + x * 4] ?? 128) - (heightData[up + x * 4] ?? 128)) / 255 * normalStrength;
-      let nx = -dx;
-      let ny = -dy;
-      let nz = 1;
-      const length = Math.hypot(nx, ny, nz) || 1;
-      nx /= length;
-      ny /= length;
-      nz /= length;
-      normalData[index] = Math.round((nx * 0.5 + 0.5) * 255);
-      normalData[index + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-      normalData[index + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-      normalData[index + 3] = 255;
-    }
-  }
-
-  const normal = new DataTexture(normalData, size, size);
-  normal.wrapS = RepeatWrapping;
-  normal.wrapT = RepeatWrapping;
-  normal.magFilter = LinearFilter;
-  normal.minFilter = LinearMipmapLinearFilter;
-  normal.generateMipmaps = true;
-  normal.anisotropy = 8;
-  normal.needsUpdate = true;
-
-  const roughness = new DataTexture(roughnessData, size, size);
-  roughness.wrapS = RepeatWrapping;
-  roughness.wrapT = RepeatWrapping;
-  roughness.magFilter = LinearFilter;
-  roughness.minFilter = LinearMipmapLinearFilter;
-  roughness.generateMipmaps = true;
-  roughness.anisotropy = 8;
-  roughness.needsUpdate = true;
-
-  const color = new DataTexture(colorData, size, size);
-  color.colorSpace = SRGBColorSpace;
-  color.wrapS = RepeatWrapping;
-  color.wrapT = RepeatWrapping;
-  color.magFilter = LinearFilter;
-  color.minFilter = LinearMipmapLinearFilter;
-  color.generateMipmaps = true;
-  // Higher anisotropy keeps the procedural stone legible at grazing angles.
-  color.anisotropy = 8;
-  color.needsUpdate = true;
-
-  const height = new DataTexture(heightData, size, size);
-  height.wrapS = RepeatWrapping;
-  height.wrapT = RepeatWrapping;
-  height.magFilter = LinearFilter;
-  height.minFilter = LinearMipmapLinearFilter;
-  height.generateMipmaps = true;
-  height.anisotropy = 8;
-  height.needsUpdate = true;
-
-  return { color, height, normal, roughness };
+function caveSurfacePoint(t: number, angle: number): [number, number] {
+  const [cx, cy] = caveCenter(t);
+  const { x, y } = limestoneAt(t, angle, cx, cy, caveRadiusAt(t));
+  return [x, y];
 }
 
-function CaveRocks({ maps }: { maps: { color: DataTexture; height: DataTexture; normal: DataTexture; roughness: DataTexture } }) {
+type RockMaps = { color: Texture; normal: Texture; roughness: Texture };
+
+function useLimestone(): RockMaps {
+  // Static imports include the correct base path in the GitHub Pages export.
+  const textures = useLoader(TextureLoader, [limestone.src, relief.src, damp.src]);
+  return useMemo(() => {
+    const color = textures[0]!;
+    color.colorSpace = SRGBColorSpace;
+    for (const texture of textures) {
+      texture.wrapS = texture.wrapT = RepeatWrapping;
+      texture.minFilter = LinearMipmapLinearFilter;
+      texture.anisotropy = 2;
+      texture.needsUpdate = true;
+    }
+    return { color, normal: textures[1]!, roughness: textures[2]! };
+  }, [textures]);
+}
+
+function CaveRocks({ maps }: { maps: RockMaps }) {
   const geometry = useMemo(() => {
     const shape = new IcosahedronGeometry(1, 2);
     const vertices = shape.getAttribute("position");
@@ -372,7 +212,7 @@ function CaveRocks({ maps }: { maps: { color: DataTexture; height: DataTexture; 
     shape.computeVertexNormals();
     const uv = shape.getAttribute("uv");
     for (let index = 0; index < uv.count; index++) {
-      uv.setXY(index, uv.getX(index) * 2.45, uv.getY(index) * 2.45);
+      uv.setXY(index, uv.getX(index) * 0.48, uv.getY(index) * 0.48);
     }
     uv.needsUpdate = true;
     return shape;
@@ -380,8 +220,6 @@ function CaveRocks({ maps }: { maps: { color: DataTexture; height: DataTexture; 
   const material = useMemo(() => new MeshStandardMaterial({
     color: "#c2aa8d",
     map: maps.color,
-    bumpMap: maps.height,
-    bumpScale: 0.072,
     normalMap: maps.normal,
     normalScale: new Vector2(0.48, 0.48),
     roughnessMap: maps.roughness,
@@ -409,7 +247,7 @@ function CaveRocks({ maps }: { maps: { color: DataTexture; height: DataTexture; 
     const dy = surfaceY - cy;
     const radialLength = Math.hypot(dx, dy) || 1;
     return {
-      position: [surfaceX - (dx / radialLength) * size * 1.12, surfaceY - (dy / radialLength) * size * 1.12, z] as [number, number, number],
+      position: [surfaceX + (dx / radialLength) * size * 0.16, surfaceY + (dy / radialLength) * size * 0.16, z] as [number, number, number],
       scale: [
         size * (0.8 + hash01(i * 2.13) * 1.1),
         size * (0.65 + hash01(i * 7.31) * 0.95),
@@ -445,7 +283,7 @@ function CaveRocks({ maps }: { maps: { color: DataTexture; height: DataTexture; 
   return <primitive object={rockMesh as unknown as Object3D} dispose={null} />;
 }
 
-function CaveFloorRubble({ maps }: { maps: { color: DataTexture; height: DataTexture; normal: DataTexture; roughness: DataTexture } }) {
+function CaveFloorRubble({ maps }: { maps: RockMaps }) {
   const geometry = useMemo(() => {
     const shape = new IcosahedronGeometry(1, 1);
     const vertices = shape.getAttribute("position");
@@ -473,8 +311,6 @@ function CaveFloorRubble({ maps }: { maps: { color: DataTexture; height: DataTex
   const material = useMemo(() => new MeshStandardMaterial({
     color: "#c1a98b",
     map: maps.color,
-    bumpMap: maps.height,
-    bumpScale: 0.065,
     normalMap: maps.normal,
     normalScale: new Vector2(0.42, 0.42),
     roughnessMap: maps.roughness,
@@ -496,8 +332,8 @@ function CaveFloorRubble({ maps }: { maps: { color: DataTexture; height: DataTex
     const size = 0.018 + Math.pow(hash01(i * 19.17 + 4.3), 2.15) * 0.13;
     return {
       position: [
-        surfaceX - (dx / radialLength) * size * 0.82,
-        surfaceY - (dy / radialLength) * size * 0.82,
+        surfaceX - (dx / radialLength) * size * 0.26,
+        surfaceY - (dy / radialLength) * size * 0.26,
         9 - t * 63,
       ] as [number, number, number],
       scale: [
@@ -536,21 +372,21 @@ function CaveFloorRubble({ maps }: { maps: { color: DataTexture; height: DataTex
   return <primitive object={rubbleMesh as unknown as Object3D} dispose={null} />;
 }
 
-function CaveShell({ maps }: { maps: { color: DataTexture; height: DataTexture; normal: DataTexture; roughness: DataTexture } }) {
+function CaveShell({ maps }: { maps: RockMaps }) {
   const shell = useMemo(() => {
-    // A denser, non-uniform shell. Large-scale chambers and constrictions are
-    // sculpted into the cross-section before rock detail is added.
-    // ~62k shell vertices preserve the large silhouette and add smoother, finer erosion ridges.
-    const highDetail = typeof window !== "undefined" && window.innerWidth >= 1920;
-    const radialSegments = highDetail ? 384 : 256;
-    const axialSegments = highDetail ? 512 : 320;
+    // Continue the shell past both ends of the camera rail. The entrance
+    // chamber and the passage share vertices, including their waterline.
+    const highDetail = window.innerWidth >= 1280;
+    const radialSegments = highDetail ? 224 : 136;
+    const axialSegments = highDetail ? 690 : 420;
+    const depthAt = (row: number) => (row / axialSegments * 83 - 8) / 63;
     const positions: number[] = [];
     const colors: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
 
     for (let row = 0; row <= axialSegments; row++) {
-      const t = row / axialSegments;
+      const t = depthAt(row);
       const z = 9 - t * 63;
       const [cx, cy] = caveCenter(t);
       const radiusAt = caveRadiusAt(t);
@@ -558,54 +394,17 @@ function CaveShell({ maps }: { maps: { color: DataTexture; height: DataTexture; 
       for (let segment = 0; segment <= radialSegments; segment++) {
         const u = segment / radialSegments;
         const angle = u * Math.PI * 2;
-        const aroundX = Math.cos(angle);
-        const aroundY = Math.sin(angle);
-        // Noise is sampled in circular 3D coordinates so the seam at 0/2π
-        // matches. Broad noise creates natural masses; finer octaves add
-        // broken ledges and erosion instead of repeated sinusoidal rings.
-        const coarse = noise3(aroundX * 1.7 + 8, aroundY * 1.7 - 4, t * 7.5);
-        const medium = noise3(aroundX * 5.2 - 2, aroundY * 5.2 + 6, t * 23);
-        const fine = noise3(aroundX * 15.5, aroundY * 15.5, t * 48);
-        const micro = noise3(aroundX * 31 + 4.7, aroundY * 31 - 2.6, t * 91);
-        const angularBreakup = noise3(aroundX * 3.1 + t * 1.2, aroundY * 3.1, t * 14);
-        // The entrance lip is not a clean cut plane: its edge breaks forward
-        // and backward by angle, with a stronger chipped silhouette near the roof.
-        const entranceWeight = Math.pow(Math.max(0, 1 - t / 0.115), 1.65);
-        // Stronger, multi-scale erosion at the mouth creates a broken limestone
-        // silhouette instead of a clean tunnel cut. The variation fades quickly
-        // into the passage so the entrance reads as a distinct geological threshold.
-        const entranceChip = (
-          Math.sin(angle * 3.0 + 0.4) * 0.43
-          + Math.sin(angle * 5.0 + 1.7) * 0.25
-          + Math.sin(angle * 8.0 - 0.6) * 0.09
-          + noise3(aroundX * 4.2 + 2.1, aroundY * 4.2 - 0.8, 1.4) * 0.34
-        ) * entranceWeight;
-        const entranceBulge = entranceWeight * (
-          Math.max(0, aroundY) * 0.42
-          + Math.max(0, -aroundY) * 0.13
-          + Math.sin(angle * 2.0 - 0.7) * 0.16
-          + noise3(aroundX * 5.8 + 1, aroundY * 5.8 - 3, 2.4) * 0.12
-        );
-        const entranceMicro = entranceWeight * micro * 0.045;
-        const beddingRelief = caveBeddingRelief(t, aroundX, aroundY, coarse, medium);
-        const radius = radiusAt * (1 + coarse * 0.145 + medium * 0.064 + angularBreakup * 0.038)
-          + caveAlcoveAt(t, angle) + caveShelfAt(t, angle) + caveOverhangAt(t, angle)
-          + entranceBulge + beddingRelief + fine * 0.052 + micro * 0.018 + entranceMicro;
+        const { x, y, coarse, medium, fine, micro } = limestoneAt(t, angle, cx, cy, radiusAt);
+        positions.push(x, y, z);
+        // The long axis follows the bedding. An integer number of wraps
+        // around the arch prevents a discontinuity along the right wall.
+        uvs.push(t * 16 + medium * .12, u * 5 + coarse * .18 + fine * .022);
 
-        // The floor is lower and flatter than the roof; upper surfaces have
-        // more headroom and uneven overhangs. This deliberately avoids a
-        // symmetric oval cross-section.
-        const verticalScale = aroundY >= 0 ? 1.08 : 0.73;
-        const floorRidge = Math.max(0, -aroundY) * Math.sin(t * 31 + aroundX * 5.7 + coarse) * 0.105;
-        const x = cx + aroundX * radius * (0.98 + medium * 0.045);
-        const y = cy + aroundY * radius * verticalScale + floorRidge;
-        const entranceEdgeZ = entranceChip * 1.9 + entranceWeight * Math.sin(angle * 2.7 + 0.8) * 0.30 + entranceWeight * noise3(aroundX * 7.4, aroundY * 7.4, 3.1) * 0.10;
-        positions.push(x, y, z + entranceEdgeZ);
-        uvs.push(u * 2.7, t * 4.8); // larger, less repetitive rock strata across the shell
-
-        const mineral = Math.max(0, Math.sin(angle * 2.3 + coarse * 2.2 + t * 8.7)) * 0.5;
-        const mineralVein = Math.max(0, Math.sin(angle * 4.7 + coarse * 4.1 + t * 19 + medium * 2.2));
-        const shade = MathUtils.clamp(0.82 + coarse * 0.10 + medium * 0.07 + fine * 0.035 + micro * 0.022 - mineral * 0.035 - mineralVein * 0.018, 0.56, 1.02);
+        const mineral = Math.max(0, Math.sin(angle * 2 + coarse * 2.2 + t * 8.7)) * 0.5;
+        const mineralVein = Math.max(0, Math.sin(angle * 5 + coarse * 4.1 + t * 19 + medium * 2.2));
+        const cavity = Math.max(0, medium * .48 + fine * .36 + micro * .16);
+        const wet = MathUtils.smoothstep(-y + medium * .35, .7, 1.6);
+        const shade = (.93 - cavity * .78 - wet * .32) * (1 - MathUtils.smoothstep(t, 1, 1.12));
         colors.push(shade * (0.99 - mineralVein * 0.018), shade * (0.97 + mineral * 0.025 + mineralVein * 0.012), shade * (0.92 + mineral * 0.08 + mineralVein * 0.025));
       }
     }
@@ -620,7 +419,7 @@ function CaveShell({ maps }: { maps: { color: DataTexture; height: DataTexture; 
     const portalAngleSpread = 0.52;
     for (let row = 0; row < axialSegments; row++) {
       for (let segment = 0; segment < radialSegments; segment++) {
-        const t = (row + 0.5) / axialSegments;
+        const t = depthAt(row + 0.5);
         const angle = ((segment + 0.5) / radialSegments) * Math.PI * 2;
         const tDistance = (t - portalT) / portalTSpread;
         const rightAngleDistance = Math.atan2(Math.sin(angle), Math.cos(angle));
@@ -644,47 +443,25 @@ function CaveShell({ maps }: { maps: { color: DataTexture; height: DataTexture; 
     return geometry;
   }, []);
 
-  const material = useMemo(() => new MeshStandardMaterial({
-    color: "#e1d4c0",
-    map: maps.color,
-    bumpMap: maps.height,
-    bumpScale: 0.068,
-    normalMap: maps.normal,
-    normalScale: new Vector2(0.58, 0.58),
-    roughnessMap: maps.roughness,
-    vertexColors: true,
-    roughness: 0.98,
-    metalness: 0,
-    side: DoubleSide,
-  }), [maps]);
+  const material = useMemo(() => {
+    const stone = new MeshStandardMaterial({
+      color: "#e8e5df",
+      map: maps.color,
+      normalMap: maps.normal,
+      normalScale: new Vector2(0.87, 0.87),
+      roughnessMap: maps.roughness,
+      vertexColors: true,
+      roughness: 0.98,
+      metalness: 0,
+      side: DoubleSide,
+    });
+    stone.onBeforeCompile = projectStone;
+    return stone;
+  }, [maps]);
   const mesh = useMemo(() => new Mesh(shell, material), [shell, material]);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return <primitive object={mesh as unknown as Object3D} dispose={null} />;
-}
-
-function CaveGuideDots() {
-  const dots = useMemo(() => Array.from({ length: 62 }, (_, i) => {
-    const t = 0.025 + (i / 61) * 0.94;
-    const [cx, cy] = caveCenter(t);
-    const radius = caveRadiusAt(t);
-    const z = 9 - t * 63;
-    // A single quiet trail follows the actual cave route near the floor rather
-    // than alternating left/right and making a decorative zig-zag.
-    return {
-      position: [cx + 0.17 + Math.sin(t * 17) * 0.045, cy - radius * 0.69, z] as [number, number, number],
-      size: 0.012 + hash01(i * 7.43 + 2.8) * 0.012,
-      opacity: 0.15 + hash01(i * 12.7 + 1.4) * 0.16,
-    };
-  }), []);
-  return <group>
-    {dots.map((dot, i) => (
-      <mesh key={i} position={dot.position} scale={dot.size}>
-        <sphereGeometry args={[1, 6, 5]} />
-        <meshBasicMaterial color={i % 9 === 0 ? "#bba68b" : "#9b907e"} transparent opacity={dot.opacity * 0.78} depthWrite={false} />
-      </mesh>
-    ))}
-  </group>;
 }
 
 function CaveDust({ junctionX, junctionY }: { junctionX: number; junctionY: number }) {
@@ -807,8 +584,8 @@ function makeFormationGeometry(seed: number, length: number, hanging: boolean): 
     for (let segment = 0; segment <= radialSegments; segment++) {
       const angle = (segment / radialSegments) * Math.PI * 2;
       const irregular = 1
-        + Math.sin(angle * 2.4 + seed * 1.7 + u * 2.7) * 0.105
-        + Math.sin(angle * 4.8 - seed * 0.8 + u * 5.6) * 0.055
+        + Math.sin(angle * 2 + seed * 1.7 + u * 2.7) * 0.105
+        + Math.sin(angle * 5 - seed * 0.8 + u * 5.6) * 0.055
         + noise3(Math.cos(angle) * 2.2 + seed, Math.sin(angle) * 2.2, u * 4.2) * 0.09
         + noise3(Math.cos(angle) * 6.3 - seed, Math.sin(angle) * 6.3 + seed * 0.4, u * 10.5) * 0.035;
       const radius = Math.max(0.006, base * irregular * (0.94 + hash01(seed * 11 + row) * 0.12));
@@ -820,7 +597,7 @@ function makeFormationGeometry(seed: number, length: number, hanging: boolean): 
       );
       // Repeat the rock maps across the small formation so its surface has
       // the same limestone grain and damp response as the surrounding shell.
-      uvs.push((segment / radialSegments) * 1.6, u * 2.2);
+      uvs.push(segment / radialSegments, u * 0.43);
     }
   }
 
@@ -840,7 +617,7 @@ function makeFormationGeometry(seed: number, length: number, hanging: boolean): 
   return geometry;
 }
 
-function CaveFormations({ maps }: { maps: { color: DataTexture; height: DataTexture; normal: DataTexture; roughness: DataTexture } }) {
+function CaveFormations({ maps }: { maps: RockMaps }) {
   const geometry = useMemo(() => {
     // Bake individual irregular formations into one geometry. This gives each
     // one a unique silhouette but keeps the whole formation field to one draw call.
@@ -867,10 +644,10 @@ function CaveFormations({ maps }: { maps: { color: DataTexture; height: DataText
       const dy = surfaceY - cy;
       const radialLength = Math.hypot(dx, dy) || 1;
       const length = 0.28 + hash01(i * 23.71 + 3.3) * (hanging ? 0.84 : 0.54);
-      const anchorInset = 0.14 + length * 0.12;
+      const anchorInset = 0.16;
       const position: [number, number, number] = [
-        surfaceX - (dx / radialLength) * anchorInset,
-        surfaceY - (dy / radialLength) * anchorInset,
+        surfaceX + (dx / radialLength) * anchorInset,
+        surfaceY + (dy / radialLength) * anchorInset,
         9 - t * 63,
       ];
       const rotationX = wall ? (hash01(i * 5.7) - 0.5) * 0.18 : (hash01(i * 2.71) - 0.5) * 0.07;
@@ -878,9 +655,9 @@ function CaveFormations({ maps }: { maps: { color: DataTexture; height: DataText
       const rotationZ = (hanging ? angle - Math.PI / 2 : Math.PI / 2 + angle)
         + (hash01(i * 21.7) - 0.5) * 0.12;
       const scale: [number, number, number] = [
-        0.62 + hash01(i * 4.2) * 0.43,
+        0.24 + hash01(i * 4.2) * 0.36,
         0.64 + hash01(i * 12.5) * 0.40,
-        0.62 + hash01(i * 8.6) * 0.42,
+        0.22 + hash01(i * 8.6) * 0.32,
       ];
 
       const source = makeFormationGeometry(i * 1.73 + 0.4, length, hanging);
@@ -925,8 +702,6 @@ function CaveFormations({ maps }: { maps: { color: DataTexture; height: DataText
   const material = useMemo(() => new MeshStandardMaterial({
     color: "#e9d8bd",
     map: maps.color,
-    bumpMap: maps.height,
-    bumpScale: 0.052,
     normalMap: maps.normal,
     normalScale: new Vector2(0.38, 0.38),
     roughnessMap: maps.roughness,
@@ -962,14 +737,14 @@ function makeBranchCurve(side: -1 | 1): CatmullRomCurve3 {
     new Vector3(side * 7.25, 0.01, -5.5),
     new Vector3(side * 8.0, -0.09, -7.7),
     new Vector3(side * 8.5, -0.16, -10.8),
-    new Vector3(side * 8.62, -0.19, -12.8),
-    new Vector3(side * 8.65, -0.21, -16.2),
-    new Vector3(side * 8.68, -0.24, -20.8),
-    new Vector3(side * 8.70, -0.24, -24.5),
-    new Vector3(side * 8.72, -0.25, -29.5),
-    new Vector3(side * 8.74, -0.25, -36),
-    new Vector3(side * 8.76, -0.26, -41),
-    new Vector3(side * 8.78, -0.26, BRANCH_END_DEPTH),
+    new Vector3(side * 8.25, -0.19, -12.8),
+    new Vector3(side * 7.54, -0.21, -16.2),
+    new Vector3(side * 8.34, -0.24, -20.8),
+    new Vector3(side * 9.8, -0.24, -24.5),
+    new Vector3(side * 9.14, -0.25, -29.5),
+    new Vector3(side * 7.44, -0.25, -36),
+    new Vector3(side * 9.87, -0.26, -41),
+    new Vector3(side * 14.2, -0.26, BRANCH_END_DEPTH),
   ], false, "centripetal");
 }
 
@@ -1023,14 +798,14 @@ function CaveBranch({ side, material }: { side: -1 | 1; material: MeshStandardMa
         const chipped = noise3(nx * 5.6 - 1.3, ny * 5.1 + 2.4, u * 20);
         const ridges = Math.sin(angle * 5 + u * 15 + side * 0.8) * 0.035
           + Math.sin(angle * 9 - u * 23) * 0.018;
-        const uneven = MathUtils.clamp(1 + broad * 0.12 + chipped * 0.045 + ridges, 0.76, 1.23);
-        const radiusX = 1.62 * flare * uneven;
-        const radiusY = 1.62 * 0.79 * flare * uneven * (1 + 0.035 * Math.sin(u * 9 + angle * 3));
+        const uneven = MathUtils.clamp(1 + broad * 0.21 + chipped * 0.125 + ridges, 0.76, 1.23);
+        const radiusX = 1.62 * flare * uneven * (1 + .17 * Math.sin(u * 23));
+        const radiusY = 1.62 * 0.86 * flare * uneven * (1 + 0.035 * Math.sin(u * 9 + angle * 3));
         const point = center.clone()
           .addScaledVector(frames.normals[row]!, nx * radiusX)
           .addScaledVector(frames.binormals[row]!, ny * radiusY);
         positions.push(point.x, point.y, point.z);
-        uvs.push(u * 5.4, v * 3.4);
+        uvs.push(u * 15 + broad * .1, v * 3 + chipped * .07);
       }
     }
 
@@ -1055,64 +830,54 @@ function CaveBranch({ side, material }: { side: -1 | 1; material: MeshStandardMa
   return <primitive object={mesh as unknown as Object3D} dispose={null} />;
 }
 
+// A tapered volume built from parallel slices. The depth test occludes each
+// slice independently behind the broken ceiling and rocks at the waterline.
 function CaveLightShafts() {
-  // A small alpha-gradient texture fakes soft volumetric scatter without a
-  // full-screen raymarch. Multiple depth layers make the shafts feel embedded
-  // in the cave rather than like a single overlay in front of the camera.
-  const beamTexture = useMemo(() => {
-    const width = 48;
-    const height = 128;
-    const data = new Uint8Array(width * height * 4);
-    for (let y = 0; y < height; y++) {
-      const v = y / (height - 1);
-      const vertical = MathUtils.smoothstep(v, 0.02, 0.18) * (1 - MathUtils.smoothstep(v, 0.72, 0.99));
-      for (let x = 0; x < width; x++) {
-        const u = x / (width - 1);
-        const center = 0.5 + Math.sin(v * 6.4) * 0.065;
-        const distance = Math.abs(u - center);
-        const widthFade = Math.max(0, 1 - distance / 0.43);
-        const irregularity = 0.78 + 0.22 * Math.sin(v * 19 + u * 5.5);
-        const alpha = Math.pow(widthFade, 2.2) * vertical * irregularity;
-        const index = (y * width + x) * 4;
-        data[index] = 255;
-        data[index + 1] = 255;
-        data[index + 2] = 255;
-        data[index + 3] = Math.round(255 * alpha);
-      }
+  const volume = useMemo(() => {
+    const vertices: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    const layers = 12;
+    for (let i = 0; i < layers; i++) {
+      const z = (i / (layers - 1) - .5) * 1.55;
+      const half = Math.sqrt(1 - z * z);
+      const base = vertices.length / 3;
+      vertices.push(-1.5 * half, -3, z, 1.5 * half, -3, z,
+        .43 * half, 3, z * .44, -.43 * half, 3, z * .44);
+      uvs.push(0,0, 1,0, 1,1, 0,1);
+      indices.push(base,base+1,base+2, base,base+2,base+3);
     }
-    const texture = new DataTexture(data, width, height);
-    texture.magFilter = LinearFilter;
-    texture.minFilter = LinearFilter;
-    texture.generateMipmaps = false;
-    texture.needsUpdate = true;
-    return texture;
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new Float32BufferAttribute(vertices, 3));
+    geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
+    return geometry;
   }, []);
-
-  const shafts = [
-    { key: "outer-blue", position: [-2.2, 1.9, 10.3] as [number, number, number], scale: [4.8, 8.4, 1] as [number, number, number], rotation: [0, 0, -0.23] as [number, number, number], color: "#b8d9ff", opacity: 0.28 },
-    { key: "outer-gold", position: [1.7, 1.4, 8.2] as [number, number, number], scale: [3.0, 7.2, 1] as [number, number, number], rotation: [0, 0, 0.16] as [number, number, number], color: "#ffe2b2", opacity: 0.22 },
-    { key: "inner-blue", position: [-0.8, 1.5, 3.3] as [number, number, number], scale: [3.8, 7.7, 1] as [number, number, number], rotation: [0, 0, -0.13] as [number, number, number], color: "#b4d5f5", opacity: 0.13 },
-    { key: "inner-amber", position: [1.3, 1.0, -5.8] as [number, number, number], scale: [3.2, 6.8, 1] as [number, number, number], rotation: [0, 0, 0.18] as [number, number, number], color: "#edc995", opacity: 0.09 },
-  ];
-
   return (
-    <group renderOrder={2}>
-      {shafts.map((shaft) => (
-        <mesh key={shaft.key} position={shaft.position} rotation={shaft.rotation} scale={shaft.scale} renderOrder={2}>
-          <planeGeometry args={[1, 1]} />
-          <meshBasicMaterial
-            map={beamTexture as never}
-            color={shaft.color}
-            transparent
-            opacity={shaft.opacity}
-            blending={AdditiveBlending}
-            depthWrite={false}
-            side={DoubleSide}
-            toneMapped={false}
-          />
-        </mesh>
-      ))}
-    </group>
+    <mesh geometry={volume} position={[1.25, .89, 7.55]} rotation={[0, 0, -.67]} renderOrder={2}>
+      <shaderMaterial
+        transparent depthWrite={false} blending={AdditiveBlending}
+        vertexShader={`
+          varying vec2 vUv;
+          varying float distanceToEye;
+          void main() {
+            vUv = uv;
+            vec4 point = modelViewMatrix * vec4(position,1.);
+            distanceToEye = -point.z;
+            gl_Position = projectionMatrix * point;
+          }`}
+        fragmentShader={`
+          varying vec2 vUv;
+          varying float distanceToEye;
+          void main() {
+            float d = vUv.x - .5;
+            float falloff = exp(-19. * d*d) * smoothstep(0., .24, vUv.y);
+            float rays = .78 + .16*sin(d*44.) + .06*sin(d*105.);
+            float light = falloff * rays * (.021 + .065*vUv.y*vUv.y);
+            gl_FragColor = vec4(.48,.76,1.,light * smoothstep(.4,3.,distanceToEye));
+          }`}
+      />
+    </mesh>
   );
 }
 
@@ -1164,10 +929,10 @@ function CaveEntranceMist() {
     const material = new PointsMaterial({
       color: "#d5e1e8",
       map: sprite,
-      size: 0.92,
+      size: 1.2,
       sizeAttenuation: true,
       transparent: true,
-      opacity: 0.075,
+      opacity: 0.038,
       vertexColors: true,
       depthWrite: false,
     });
@@ -1195,29 +960,27 @@ function CaveEntranceMist() {
 }
 
 function CaveTunnel() {
-  const branchMaps = useMemo(() => {
-    const viewportWidth = typeof window === "undefined" ? 1280 : window.innerWidth;
-    const textureSize = viewportWidth >= 2560 ? 2048 : viewportWidth >= 1920 ? 1024 : 512;
-    return makeRockTextures(textureSize);
-  }, []);
-  const branchMaterial = useMemo(() => new MeshStandardMaterial({
-    color: "#d0bea4",
-    map: branchMaps.color,
-    bumpMap: branchMaps.height,
-    bumpScale: 0.085,
-    normalMap: branchMaps.normal,
-    normalScale: new Vector2(0.62, 0.62),
-    roughnessMap: branchMaps.roughness,
-    roughness: 0.99,
-    metalness: 0,
-    side: DoubleSide,
-  }), [branchMaps]);
+  const branchMaps = useLimestone();
+  const branchMaterial = useMemo(() => {
+    const stone = new MeshStandardMaterial({
+      color: "#d9d6ce",
+      map: branchMaps.color,
+      normalMap: branchMaps.normal,
+      normalScale: new Vector2(0.85, 0.85),
+      roughnessMap: branchMaps.roughness,
+      roughness: 0.99,
+      metalness: 0,
+      side: DoubleSide,
+    });
+    stone.onBeforeCompile = projectStone;
+    return stone;
+  }, [branchMaps]);
   const [junctionX, junctionY] = caveCenter(31 / 63);
   return (
     <group>
-      <CaveExterior maps={branchMaps} />
+      <Talus maps={branchMaps} />
       <CaveShell maps={branchMaps} />
-      <CaveGuideDots />
+      <EntrancePool normal={branchMaps.normal} />
       <CaveFormations maps={branchMaps} />
       <CaveRocks maps={branchMaps} />
       <CaveFloorRubble maps={branchMaps} />
@@ -1232,344 +995,64 @@ function CaveTunnel() {
   );
 }
 
-function CaveExterior({ maps }: { maps: { color: DataTexture; height: DataTexture; normal: DataTexture; roughness: DataTexture } }) {
-  // Fractured cliff shoulders extend the entrance into a real landscape instead
-  // of leaving a clean pipe-like mouth floating in darkness.
-  const scene = useMemo(() => {
-    const highDetail = typeof window !== "undefined" && window.innerWidth >= 1920;
-    const geometry = new IcosahedronGeometry(1, highDetail ? 3 : 2);
-    const vertices = geometry.getAttribute("position");
-    for (let i = 0; i < vertices.count; i++) {
-      const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
-      const broad = noise3(x * 3.2 + 4, y * 3.2 - 2, z * 3.2 + 7);
-      const chipped = noise3(x * 8.5 - 3, y * 8.5 + 1, z * 8.5);
-      const scale = 0.84 + broad * 0.18 + chipped * 0.08;
-      vertices.setXYZ(i, x * scale, y * scale, z * scale);
+function Talus({ maps }: { maps: RockMaps }) {
+  const scree = useMemo(() => {
+    // Fractured slabs collect at the banks, leaving a clear channel in the middle.
+    const shape = new IcosahedronGeometry(1, 3);
+    const attr = shape.getAttribute("position");
+    for (let i = 0; i < attr.count; i++) {
+      const x = attr.getX(i), y = attr.getY(i), z = attr.getZ(i);
+      const r = .92 + noise3(x * 3, y * 3, z * 3) * .24;
+      attr.setXYZ(i, x * r, Math.min(.54, y) * r + .14 * x, z * r);
     }
-    vertices.needsUpdate = true;
-    geometry.computeVertexNormals();
-    const material = new MeshStandardMaterial({ color: "#b9a188", map: maps.color, bumpMap: maps.height, bumpScale: 0.12, normalMap: maps.normal, normalScale: new Vector2(0.8, 0.8), roughnessMap: maps.roughness, roughness: 0.99, flatShading: false });
-    const pieces: Array<{ p: [number,number,number]; s: [number,number,number]; r: [number,number,number] }> = [];
-    for (const side of [-1, 1]) for (let i = 0; i < 56; i++) {
-      const seed = (side + 2) * 100 + i;
-      const size = 0.8 + hash01(seed * 7.13) * 2.25;
-      pieces.push({
-        p: [side * (3.7 + hash01(seed * 2.71) * 4.1), -0.15 + hash01(seed * 3.17) * 5.8, 5 + hash01(seed * 5.31) * 16],
-        s: [size * (0.75 + hash01(seed * 8.3)), size * (0.7 + hash01(seed * 9.7)), size * (0.8 + hash01(seed * 10.9))],
-        r: [hash01(seed * 11.1) * 2.8, hash01(seed * 12.3) * 2.8, hash01(seed * 13.5) * 2.8],
-      });
-    }
-    for (let i = 0; i < 48; i++) {
-      const seed = 500 + i;
-      const size = 0.8 + hash01(seed * 4.1) * 2;
-      pieces.push({
-        p: [(hash01(seed * 2.3) - 0.5) * 12, 3.8 + hash01(seed * 5.3) * 3.2, 5 + hash01(seed * 3.7) * 12],
-        s: [size * 1.4, size * 0.8, size * 1.15],
-        r: [hash01(seed * 6.7) * 1.4, hash01(seed * 7.9) * 2.6, hash01(seed * 8.1) * 1.4],
-      });
-    }
-    for (let i = 0; i < 120; i++) {
-      const seed = 800 + i;
-      const side = hash01(seed * 2.1) > 0.5 ? 1 : -1;
-      const size = 0.12 + hash01(seed * 3.3) * 0.62;
-      pieces.push({
-        p: [side * (2.6 + hash01(seed * 4.7) * 5.2), -2.0 + hash01(seed * 5.9) * 0.8, 7 + hash01(seed * 6.1) * 14],
-        s: [size * 1.4, size * 0.38, size * 0.9],
-        r: [hash01(seed * 9.7) * 0.3, hash01(seed * 10.9) * 6.2, hash01(seed * 11.1) * 0.4],
-      });
-    }
-    // Moss islands sit on the cliff shoulders and damp scree edges.
-    // Instancing keeps environmental dressing to a small number of draw calls.
-    const mossGeometry = new IcosahedronGeometry(1, 2);
-    const mossVertices = mossGeometry.getAttribute("position");
-    for (let i = 0; i < mossVertices.count; i++) {
-      const x = mossVertices.getX(i), y = mossVertices.getY(i), z = mossVertices.getZ(i);
-      const warp = noise3(x * 3.2 + 2, y * 3.2 - 5, z * 3.2 + 1);
-      mossVertices.setXYZ(i, x * (1 + warp * 0.13), y * (1 + warp * 0.09), z * (1 + warp * 0.13));
-    }
-    mossGeometry.computeVertexNormals();
-    const mossMaterial = new MeshStandardMaterial({ color: "#58724a", roughness: 1, metalness: 0, flatShading: true });
-    const mossPieces: Array<{ p: [number,number,number]; s: [number,number,number]; r: [number,number,number]; tint: number }> = [];
-    for (let i = 0; i < 192; i++) {
-      const seed = 1200 + i * 3.17;
-      const nearGround = i < 60;
-      let position: [number, number, number];
-      let rotation: [number, number, number];
-      let scale: [number, number, number];
-      if (nearGround) {
-        // Follow the same height field as the scree mesh so moss hugs the earth.
-        const side = hash01(seed) > 0.5 ? 1 : -1;
-        const x = side * (2.8 + hash01(seed * 1.7) * 7.6);
-        const z = 8.8 + hash01(seed * 3.1) * 17.2;
-        const broad = noise3(x * 0.19 + 2, z * 0.19 - 1, 2.5);
-        const broken = noise3(x * 0.62 - 4, z * 0.62 + 2, 7);
-        const sideSlope = Math.pow(Math.abs(x) / 12.5, 1.45) * 0.82;
-        const groundY = -2.2 + broad * 0.38 + broken * 0.12 - sideSlope;
-        position = [x, groundY + 0.028, z];
-        rotation = [0, (hash01(seed * 7.1) - 0.5) * 0.7, (hash01(seed * 8.1) - 0.5) * 0.12];
-        scale = [0.22 + hash01(seed * 4.1) * 0.52, 0.05 + hash01(seed * 4.7) * 0.08, 0.26 + hash01(seed * 5.3) * 0.62];
-      } else {
-        // Anchor the patch to the outer shoulder of an existing cliff boulder
-        // instead of scattering green blobs through empty space.
-        const host = pieces[Math.floor(hash01(seed * 1.31) * 84)];
-        const side = (host?.p[0] ?? 1) >= 0 ? 1 : -1;
-        const hostPosition = host?.p ?? [side * 5, 2, 12];
-        const hostScale = host?.s ?? [1.5, 1.5, 1.5];
-        position = [
-          hostPosition[0] + side * hostScale[0] * 0.78,
-          hostPosition[1] + (hash01(seed * 2.3) - 0.5) * hostScale[1] * 0.78,
-          hostPosition[2] + (hash01(seed * 3.1) - 0.5) * hostScale[2] * 0.78,
-        ];
-        rotation = [(hash01(seed * 6.1) - 0.5) * 0.26, (hash01(seed * 7.1) - 0.5) * 0.25, side > 0 ? -Math.PI / 2 : Math.PI / 2];
-        scale = [0.26 + hash01(seed * 4.1) * 0.64, 0.075 + hash01(seed * 4.7) * 0.13, 0.24 + hash01(seed * 5.3) * 0.55];
-      }
-      mossPieces.push({
-        p: position,
-        s: scale,
-        r: rotation,
-        tint: 0.72 + hash01(seed * 9.1) * 0.55,
-      });
-    }
-    const mossMesh = new InstancedMesh(mossGeometry, mossMaterial, mossPieces.length);
-    const detailDummy = new Object3D();
-    mossPieces.forEach((piece, index) => {
-      detailDummy.position.set(...piece.p);
-      detailDummy.scale.set(...piece.s);
-      detailDummy.rotation.set(...piece.r);
-      detailDummy.updateMatrix();
-      mossMesh.setMatrixAt(index, detailDummy.matrix);
-      mossMesh.setColorAt(index, new Color("#63844b").multiplyScalar(piece.tint));
+    shape.computeVertexNormals();
+    const material = new MeshStandardMaterial({
+      color: "#878786", map: maps.color, normalMap: maps.normal,
+      roughnessMap: maps.roughness, roughness: .77,
     });
-    mossMesh.instanceMatrix.needsUpdate = true;
-    if (mossMesh.instanceColor) mossMesh.instanceColor.needsUpdate = true;
-    mossMesh.frustumCulled = false;
-
-    // Fine roots hang from the upper lip and crack-lines as low-poly tapered strands.
-    const rootGeometry = new CylinderGeometry(0.052, 0.012, 1, 5, 2, true);
-    const rootMaterial = new MeshStandardMaterial({ color: "#49372a", roughness: 1, metalness: 0 });
-    const rootPieces: Array<{ p: [number,number,number]; s: [number,number,number]; r: [number,number,number] }> = [];
-    for (let i = 0; i < 64; i++) {
-      const seed = 1800 + i * 4.17;
-      const host = pieces[84 + Math.floor(hash01(seed * 1.31) * 30)];
-      const hostPosition = host?.p ?? [0, 5, 12];
-      const hostScale = host?.s ?? [1.5, 1.5, 1.5];
-      const length = 0.48 + hash01(seed * 1.7) * 1.8;
-      rootPieces.push({
-        // Start at the underside of an overhead boulder and hang into space.
-        p: [
-          hostPosition[0] + (hash01(seed * 2.1) - 0.5) * hostScale[0] * 0.9,
-          hostPosition[1] - hostScale[1] * 0.42 - length * 0.46,
-          hostPosition[2] + (hash01(seed * 4.1) - 0.5) * hostScale[2] * 0.8,
-        ],
-        s: [0.55 + hash01(seed * 5.1) * 1.3, length, 0.55 + hash01(seed * 6.1) * 1.3],
-        r: [(hash01(seed * 7.1) - 0.5) * 0.45, (hash01(seed * 8.1) - 0.5) * 0.3, (hash01(seed * 9.1) - 0.5) * 0.28],
-      });
-    }
-    const rootsMesh = new InstancedMesh(rootGeometry, rootMaterial, rootPieces.length);
-    rootPieces.forEach((piece, index) => {
-      detailDummy.position.set(...piece.p);
-      detailDummy.scale.set(...piece.s);
-      detailDummy.rotation.set(...piece.r);
-      detailDummy.updateMatrix();
-      rootsMesh.setMatrixAt(index, detailDummy.matrix);
-    });
-    rootsMesh.instanceMatrix.needsUpdate = true;
-    rootsMesh.frustumCulled = false;
-
-    // Shallow dark pools break up uniformly rough scree. This restrained gloss
-    // avoids expensive screen-space reflections and remains viable on phones.
-    // A radial mesh with several rings gives the puddles real low-amplitude
-    // surface relief. The ripple height is subtle enough to avoid a cartoon
-    // water effect but catches warm highlights when the camera moves.
-    const puddleGeometry = new BufferGeometry();
-    const puddlePositions: number[] = [0, 0, 0];
-    const puddleUvs: number[] = [0.5, 0.5];
-    const puddleIndices: number[] = [];
-    const puddleRings = 16;
-    const puddleSegments = 80;
-    for (let ring = 1; ring <= puddleRings; ring++) {
-      const radius = ring / puddleRings;
-      for (let segment = 0; segment < puddleSegments; segment++) {
-        const angle = (segment / puddleSegments) * Math.PI * 2;
-        const x = Math.cos(angle);
-        const y = Math.sin(angle);
-        // Natural pools have broken, mineral-defined shorelines rather than
-        // perfect ellipses. Keep the centre calm and let the edge wander.
-        const shorelineNoise = noise3(x * 2.8 + 7.4, y * 2.8 - 3.6, 5.2) * 0.105
-          + Math.sin(angle * 5.0 + 0.8) * 0.028
-          + Math.sin(angle * 9.0 - 1.3) * 0.014;
-        const shorelineRadius = radius * (1 + shorelineNoise * Math.pow(radius, 1.7));
-        const ripple = Math.sin(radius * 34 + Math.sin(angle * 3.1) * 0.65) * 0.012 * (1 - radius * 0.32)
-          + noise3(x * 3.5 + 2.1, y * 3.5 - 4.2, radius * 13) * 0.0035;
-        puddlePositions.push(x * shorelineRadius, y * shorelineRadius, ripple);
-        puddleUvs.push(0.5 + x * shorelineRadius * 0.5, 0.5 + y * shorelineRadius * 0.5);
-      }
-    }
-    const firstRing = 1;
-    for (let segment = 0; segment < puddleSegments; segment++) {
-      const next = (segment + 1) % puddleSegments;
-      puddleIndices.push(0, firstRing + segment, firstRing + next);
-    }
-    for (let ring = 1; ring < puddleRings; ring++) {
-      const innerStart = 1 + (ring - 1) * puddleSegments;
-      const outerStart = 1 + ring * puddleSegments;
-      for (let segment = 0; segment < puddleSegments; segment++) {
-        const next = (segment + 1) % puddleSegments;
-        const inner = innerStart + segment;
-        const innerNext = innerStart + next;
-        const outer = outerStart + segment;
-        const outerNext = outerStart + next;
-        puddleIndices.push(inner, outer, innerNext, outer, outerNext, innerNext);
-      }
-    }
-    puddleGeometry.setAttribute("position", new Float32BufferAttribute(puddlePositions, 3));
-    puddleGeometry.setAttribute("uv", new Float32BufferAttribute(puddleUvs, 2));
-    puddleGeometry.setIndex(puddleIndices);
-    puddleGeometry.computeVertexNormals();
-    const puddleBasePositions = new Float32Array(puddlePositions);
-    const puddleMaterial = new MeshPhysicalMaterial({
-      color: "#263a40",
-      roughness: 0.22,
-      metalness: 0.06,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.13,
-      ior: 1.333,
-      emissive: "#0c1719",
-      emissiveIntensity: 0.18,
-      side: DoubleSide,
-    });
-    const groundHeight = (x: number, z: number) =>
-      -2.2
-      + noise3(x * 0.19 + 2, z * 0.19 - 1, 2.5) * 0.38
-      + noise3(x * 0.62 - 4, z * 0.62 + 2, 7) * 0.12
-      - Math.pow(Math.abs(x) / 12.5, 1.45) * 0.82;
-    const puddleSpecs: Array<{ p: [number,number,number]; s: [number,number,number]; r: [number,number,number] }> = [
-      { p: [-0.9, groundHeight(-0.9, 10.8) + 0.035, 10.8], s: [0.84, 1, 0.43], r: [-Math.PI / 2, 0, -0.08] },
-      { p: [0.75, groundHeight(0.75, 13.7) + 0.035, 13.7], s: [1.18, 1, 0.38], r: [-Math.PI / 2, 0, 0.16] },
-      { p: [-0.35, groundHeight(-0.35, 17.6) + 0.035, 17.6], s: [0.58, 1, 0.28], r: [-Math.PI / 2, 0, -0.12] },
-      { p: [1.55, groundHeight(1.55, 19.2) + 0.035, 19.2], s: [0.72, 1, 0.34], r: [-Math.PI / 2, 0, 0.08] },
-      { p: [-2.2, groundHeight(-2.2, 12.4) + 0.03, 12.4], s: [0.52, 1, 0.23], r: [-Math.PI / 2, 0, -0.24] },
-      { p: [2.25, groundHeight(2.25, 16.0) + 0.03, 16.0], s: [0.62, 1, 0.25], r: [-Math.PI / 2, 0, 0.21] },
-      { p: [-1.4, groundHeight(-1.4, 21.9) + 0.03, 21.9], s: [0.9, 1, 0.29], r: [-Math.PI / 2, 0, 0.12] },
-    ];
-    const puddlesMesh = new InstancedMesh(puddleGeometry, puddleMaterial, puddleSpecs.length);
-    puddleSpecs.forEach((piece, index) => {
-      detailDummy.position.set(...piece.p);
-      detailDummy.scale.set(...piece.s);
-      detailDummy.rotation.set(...piece.r);
-      detailDummy.updateMatrix();
-      puddlesMesh.setMatrixAt(index, detailDummy.matrix);
-    });
-    puddlesMesh.instanceMatrix.needsUpdate = true;
-    puddlesMesh.receiveShadow = true;
-    puddlesMesh.frustumCulled = false;
-
-    // A triangulated scree apron joins the outside ground to the cave threshold.
-    const groundPositions: number[] = [];
-    const groundUvs: number[] = [];
-    const groundIndices: number[] = [];
-    const highDetailGround = typeof window !== "undefined" && window.innerWidth >= 1920;
-    const groundX = highDetailGround ? 96 : 64;
-    const groundZ = highDetailGround ? 72 : 52;
-    for (let zi = 0; zi <= groundZ; zi++) {
-      for (let xi = 0; xi <= groundX; xi++) {
-        const x = (xi / groundX - 0.5) * 25;
-        const z = 8.6 + (zi / groundZ) * 19.5;
-        const broad = noise3(x * 0.19 + 2, z * 0.19 - 1, 2.5);
-        const broken = noise3(x * 0.62 - 4, z * 0.62 + 2, 7);
-        const sideSlope = Math.pow(Math.abs(x) / 12.5, 1.45) * 0.82;
-        const y = -2.2 + broad * 0.38 + broken * 0.12 - sideSlope;
-        groundPositions.push(x, y, z);
-        groundUvs.push(x / 4, z / 4);
-      }
-    }
-    for (let zi = 0; zi < groundZ; zi++) {
-      for (let xi = 0; xi < groundX; xi++) {
-        const a = zi * (groundX + 1) + xi;
-        const b = a + groundX + 1;
-        groundIndices.push(a, b, a + 1, b, b + 1, a + 1);
-      }
-    }
-    const groundGeometry = new BufferGeometry();
-    groundGeometry.setAttribute("position", new Float32BufferAttribute(groundPositions, 3));
-    groundGeometry.setAttribute("uv", new Float32BufferAttribute(groundUvs, 2));
-    groundGeometry.setIndex(groundIndices);
-    groundGeometry.computeVertexNormals();
-    const groundMaterial = new MeshStandardMaterial({
-      color: "#a38a6d", map: maps.color, bumpMap: maps.height, bumpScale: 0.095,
-      normalMap: maps.normal, normalScale: new Vector2(0.7, 0.7),
-      roughnessMap: maps.roughness, roughness: 1, side: DoubleSide,
-    });
-    const ground = new Mesh(groundGeometry, groundMaterial);
-    ground.castShadow = true;
-    ground.receiveShadow = true;
-    ground.frustumCulled = false;
-
-    const mesh = new InstancedMesh(geometry, material, pieces.length);
+    const field = new InstancedMesh(shape, material, 280);
     const dummy = new Object3D();
-    pieces.forEach((piece, index) => {
-      dummy.position.set(...piece.p);
-      dummy.scale.set(...piece.s);
-      dummy.rotation.set(...piece.r);
+    for (let i = 0; i < field.count; i++) {
+      const side = i % 2 ? 1 : -1;
+      const z = hash01(i * 7.6) * 15 - 2;
+      const [cx] = caveCenter((9 - z) / 63);
+      const offset = .55 + hash01(i * 17.3) * 2.85;
+      const width = .06 + Math.pow(hash01(i * 4.7), 3) * (.14 + offset * .34);
+      dummy.position.set(cx + side * offset, -1.57 + Math.max(0, offset - 1.7) * .19, z);
+      dummy.rotation.set(hash01(i * 3.1) * .4, hash01(i * 9.3) * 6.28, side * .31);
+      dummy.scale.set(width * 1.5, width, width * .87);
       dummy.updateMatrix();
-      mesh.setMatrixAt(index, dummy.matrix);
-      // Individual warm/cool albedo shifts stop the cliff from reading as
-      // one repeated material stamp even when every boulder shares its maps.
-      const tint = 0.74 + hash01(index * 13.91 + 4.6) * 0.31;
-      mesh.setColorAt(index, new Color(tint, tint * (0.94 + hash01(index * 7.3) * 0.06), tint * (0.86 + hash01(index * 9.1) * 0.12)));
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
-    return { mesh, ground, mossMesh, rootsMesh, puddlesMesh, puddleBasePositions };
-  }, [maps]);
-  const rippleTime = useRef(0);
-  useFrame((_, delta) => {
-    rippleTime.current += Math.min(delta, 0.04);
-    const geometry = scene.puddlesMesh.geometry;
-    const attribute = geometry.getAttribute("position") as Float32BufferAttribute;
-    const base = scene.puddleBasePositions;
-    for (let i = 0; i < attribute.count; i++) {
-      const offset = i * 3;
-      const x = base[offset] ?? 0;
-      const y = base[offset + 1] ?? 0;
-      const radius = Math.hypot(x, y);
-      const angle = Math.atan2(y, x);
-      const waveA = Math.sin(radius * 31 - rippleTime.current * 1.25 + Math.sin(angle * 2.1)) * 0.0032;
-      const waveB = Math.sin(radius * 53 + angle * 2.8 + rippleTime.current * 0.88) * 0.0011;
-      attribute.setZ(i, (base[offset + 2] ?? 0) + waveA + waveB);
+      field.setMatrixAt(i, dummy.matrix);
     }
-    attribute.needsUpdate = true;
-    geometry.computeVertexNormals();
-  });
-  return <group>
-    <primitive object={scene.ground as unknown as Object3D} dispose={null} />
-    <primitive object={scene.mesh as unknown as Object3D} dispose={null} />
-    <primitive object={scene.mossMesh as unknown as Object3D} dispose={null} />
-    <primitive object={scene.rootsMesh as unknown as Object3D} dispose={null} />
-    <primitive object={scene.puddlesMesh as unknown as Object3D} dispose={null} />
-  </group>;
+    field.castShadow = field.receiveShadow = true;
+    return field;
+  }, [maps]);
+  return <primitive object={scree} />;
 }
 
 function World({ progressRef, branchChoice }: { progressRef: ProgressRef; branchChoice: { current: "left" | "right" | null } }) {
-  const world = useRef<Group>(null);
-  const enableSceneShadows = typeof window !== "undefined" && window.innerWidth >= 1280;
-  const shadowMapResolution = typeof window !== "undefined" && window.innerWidth >= 2560 ? 4096 : window.innerWidth >= 1920 ? 2048 : 1024;
+  const key = useRef<PointLight>(null);
+  const rim = useRef<PointLight>(null);
+  const lightTarget = useMemo(() => {
+    const target = new Object3D();
+    target.position.set(-.1, -1.56, 7.6);
+    return target;
+  }, []);
+  const [shadowSize] = useState(() => window.innerWidth >= 1920 ? 2048 : 1024);
   // Smooth the branch route itself, not only the lens direction. A choice
   // therefore becomes a gradual steering input rather than a one-frame jump.
   const branchBlend = useRef(0);
   // Keep the look target between frames so both translation and rotation ease.
   const smoothLookTarget = useRef(new Vector3(0, 0, 6.2));
   useFrame((state, delta) => {
-    const step = Math.min(delta, 0.045);
+    const step = Math.min(delta, 0.08);
     const progress = MathUtils.clamp(progressRef.current, 0, 1);
     const camera = state.camera;
     const targetZ = 14 - progress * 68;
     // Drive the camera from world depth, not the story-panel percentages.
     // This keeps the camera aligned with the actual shell and branch openings.
-    const routeT = MathUtils.clamp((9 - targetZ) / 63, 0, 1);
+    camera.position.z = MathUtils.damp(camera.position.z, targetZ, 4.7, step);
+    const routeT = MathUtils.clamp((9 - camera.position.z) / 63, 0, 1);
     const selectedBranch = branchChoice.current === "left" ? -1 : branchChoice.current === "right" ? 1 : 0;
     // Settle the route choice quickly so the camera does not lag halfway
     // through the side wall while the scroll-driven depth is already moving.
@@ -1596,79 +1079,63 @@ function World({ progressRef, branchChoice }: { progressRef: ProgressRef; branch
       ];
     };
     const [pathX, pathY] = routePoint(routeT);
-    const [aheadX, aheadY] = routePoint(routeT + 0.075);
-    const [farX, farY] = routePoint(routeT + 0.12);
-    const bendStrength = MathUtils.clamp((aheadX - pathX) * 0.8, -0.95, 0.95);
-    camera.position.z = MathUtils.damp(camera.position.z, targetZ, 4.7, step);
-    // A branch turn needs tighter lateral tracking than straight-ahead travel;
-    // otherwise the camera trails behind the opening and clips the rock rim.
-    const lateralDamping = selectedBranch === 0 ? 2.15 : 4.35;
-    const verticalDamping = selectedBranch === 0 ? 3.0 : 4.0;
-    camera.position.x = MathUtils.damp(camera.position.x, pathX, lateralDamping, step);
-    camera.position.y = MathUtils.damp(camera.position.y, pathY, verticalDamping, step);
+    const [aheadX, aheadY] = routePoint(routeT + .062);
+    const [farX, farY] = routePoint(routeT + .105);
+    const bendStrength = MathUtils.clamp((aheadX - pathX) * .8, -.95, .95);
+    // Depth is already damped. Sample the curve at that depth so a fast
+    // scroll cannot send the camera sideways through the tunnel wall.
+    const entry = MathUtils.smoothstep(camera.position.z, 6, 14);
+    camera.position.x = pathX + .48 * entry;
+    camera.position.y = pathY - .51 * entry;
+    if (key.current && rim.current) {
+      const [kx, ky] = routePoint(routeT + .11);
+      const [rx, ry] = routePoint(routeT + .225);
+      key.current.position.set(kx + .67, ky + .72, camera.position.z - 6.8);
+      rim.current.position.set(rx - .65, ry - .18, camera.position.z - 14);
+      const branch = selectedBranch === 0 ? 0 : MathUtils.smoothstep(routeT, .46, .55);
+      key.current.intensity = (1 - entry) * (4.5 - branch * 1.2);
+      rim.current.intensity = (1 - entry) * (4 + branch * 4);
+    }
     // Ease the viewing direction as well as the camera position. This is
     // especially important when a player taps LEFT/RIGHT at the fork: the
     // destination changes immediately, but the lens glides toward it over
     // several frames instead of whipping around to the new passage.
-    const desiredLookX = aheadX * 0.62 + farX * 0.38 + bendStrength * 0.45;
-    const desiredLookY = aheadY * 0.62 + farY * 0.38 + (aheadY - pathY) * 1.4;
+    const desiredLookX = MathUtils.lerp(aheadX * .62 + farX * .38 + bendStrength * .45, -.65, entry);
+    const desiredLookY = MathUtils.lerp(aheadY * .62 + farY * .38 + (aheadY - pathY) * .6, -.43, entry);
     const desiredLookZ = camera.position.z - 7.8;
     smoothLookTarget.current.x = MathUtils.damp(smoothLookTarget.current.x, desiredLookX, 2.7, step);
     smoothLookTarget.current.y = MathUtils.damp(smoothLookTarget.current.y, desiredLookY, 2.7, step);
-    smoothLookTarget.current.z = MathUtils.damp(smoothLookTarget.current.z, desiredLookZ, 3.8, step);
+    smoothLookTarget.current.z = desiredLookZ;
     // Numeric arguments avoid a duplicate-Three Vector3 type collision in
     // the workspace while retaining the same smoothed look-at target.
     camera.lookAt(smoothLookTarget.current.x, smoothLookTarget.current.y, smoothLookTarget.current.z);
-    camera.rotation.z = MathUtils.damp(camera.rotation.z, -bendStrength * 0.13, 2.2, step);
-    if (world.current) {
-      world.current.rotation.z = MathUtils.damp(world.current.rotation.z, Math.sin(progress * Math.PI * 3) * 0.012, 1.8, step);
-    }
+    camera.rotateZ(-bendStrength * .025 * (1 - entry));
   });
 
   return (
     <>
-      <color attach="background" args={["#17130e"]} />
-      {/* Push the visibility range deeper so distant cave features do not vanish into fog. */}
-      <fog attach="fog" args={["#17130e", 18, 68]} />
-      {/* Lift shadow detail substantially: cave texture must remain readable on mobile screens. */}
-      <ambientLight intensity={0.62} color="#d5c7b2" />
-      <hemisphereLight args={["#f0e4d0", "#51402f", 0.92]} />
-      <directionalLight position={[4, 5, 3]} intensity={1.75} color="#f4e3c6" />
-      {/* Exterior skylight: cool daylight spills over the cave lip and contrasts with the warm interior. */}
-      <directionalLight
-        position={[-8, 8, 15]}
-        intensity={2.1}
-        color="#b8d8ff"
-        castShadow={enableSceneShadows}
-        shadow-mapSize-width={shadowMapResolution}
-        shadow-mapSize-height={shadowMapResolution}
-        shadow-camera-near={0.1}
-        shadow-camera-far={90}
-        shadow-camera-left={-18}
-        shadow-camera-right={18}
-        shadow-camera-top={18}
-        shadow-camera-bottom={-18}
-        shadow-bias={-0.00018}
-        shadow-normalBias={0.025}
-      />
-      <spotLight position={[-5.5, 5.2, 14]} target-position={[0, 0.1, 2]} intensity={48} distance={38} angle={0.68} penumbra={1} decay={1.35} color="#c7e3ff" />
-      {/* Broad amber bounce gives the wet-looking limestone a cinematic warm/cool split. */}
-      <pointLight position={[0.1, 1.1, 5.4]} intensity={13} distance={29} decay={1.25} color="#ffe0ad" />
-      {/* Grazing key light shows the chipped entrance lip without an overblown hotspot. */}
-      <spotLight position={[-1.8, 3.4, 11.5]} intensity={62} distance={30} angle={0.78} penumbra={0.9} decay={1.35} color="#ffe1b4" />
-      {/* A low amber rim skims the foreground rock; a soft blue fill preserves shadow depth. */}
-      <spotLight position={[5.8, 0.8, 9]} target-position={[0, -0.7, 1]} intensity={24} distance={25} angle={0.62} penumbra={1} decay={1.5} color="#ffb86b" />
-      <pointLight position={[-5.5, 0.2, 1.5]} intensity={4.2} distance={16} decay={1.6} color="#82bfff" />
-      {/* Overlapping, lower-intensity fill pools prevent long stretches from becoming unreadable. */}
-      <pointLight position={[-2.5, 1.0, -4.5]} intensity={6.5} distance={23} decay={1.35} color="#edc99a" />
-      <pointLight position={[2.2, 1.0, -12.5]} intensity={7.2} distance={25} decay={1.35} color="#f2dfbd" />
-      <pointLight position={[-2.8, -0.3, -23.5]} intensity={6.6} distance={24} decay={1.35} color="#d8d9ca" />
-      <pointLight position={[1.6, 1.3, -34.5]} intensity={7.0} distance={25} decay={1.35} color="#f0d3a5" />
-      <pointLight position={[-1.2, 0.8, -45.5]} intensity={7.4} distance={27} decay={1.3} color="#f5ddb4" />
-      <pointLight position={[0.4, -0.2, -53.5]} intensity={5.8} distance={22} decay={1.35} color="#d9d5c6" />
-      <group ref={world}>
-        <CaveTunnel />
-      </group>
+      <color attach="background" args={["#132332"]} />
+      <fogExp2 attach="fog" args={["#132332", .044]} />
+      <hemisphereLight args={["#c2dfff", "#8a7e73", .36]} />
+      <ambientLight intensity={.09} color="#bdd9ff" />
+      {/* Cold skylight grazes the wet ledges. Only the entrance key casts
+          shadows. Its frustum is concentrated on the first chamber. */}
+      <primitive object={lightTarget} />
+      <spotLight target={lightTarget} position={[2.25, 2.15, 7.35]} intensity={84} angle={.82}
+        distance={12} decay={2} penumbra={.78} color="#aedaff"
+        castShadow shadow-autoUpdate={false} shadow-needsUpdate={true}
+        shadow-mapSize-width={shadowSize}
+        shadow-mapSize-height={shadowSize} shadow-camera-near={.12}
+        shadow-camera-far={13} shadow-normalBias={.018} shadow-bias={-.0002} />
+      <pointLight position={[2.18, 1.8, 7.45]} intensity={16} distance={5} color="#9ad8ff" />
+      <pointLight position={[-1.6, .4, 11]} intensity={3.1} distance={6} color="#b9cde1" />
+      <pointLight position={[1.85, -.08, 1.7]} intensity={28} distance={10} color="#ffa55a" />
+      <pointLight position={[-.5, 1.7, -9]} intensity={18} distance={12} color="#a3d6ff" />
+      <pointLight position={[-1.1, -.3, -19]} intensity={14} distance={10} color="#fba468" />
+      <pointLight position={[1.2, 1.6, -27]} intensity={17} distance={12} color="#a4d7ff" />
+      <pointLight ref={key} color="#afdbff" distance={10} />
+      <pointLight ref={rim} color="#ffad67" distance={13} />
+      <CaveTunnel />
     </>
   );
 }
@@ -1701,6 +1168,13 @@ const chapterNumbers: Record<string, string> = {
   ending: "08",
 };
 
+// A lost GPU context or a failed texture request must leave the story readable.
+class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  override render() { return this.state.failed ? null : this.props.children; }
+}
+
 export function CinematicStory() {
   const scrollRootRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLElement>(null);
@@ -1713,26 +1187,26 @@ export function CinematicStory() {
     if (typeof window === "undefined") return false;
     return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   });
+  const [lost, setLost] = useState(false);
   const [visible, setVisible] = useState(true);
-  const [renderDpr, setRenderDpr] = useState<[number, number]>([1, 1.35]);
-  const [shadowQuality, setShadowQuality] = useState(false);
+  const [ultra] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("quality") === "8k");
+  const [limit, setLimit] = useState(2048);
+  const [renderDpr, setRenderDpr] = useState(1);
+  // Keep the initial shadow configuration for the lifetime of this renderer.
+  const [shadows] = useState(() => typeof window !== "undefined" && (ultra || window.innerWidth >= 1100));
 
   useEffect(() => {
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const onMotion = () => setMotionAllowed(!reduceMotion.matches);
     const onVisibility = () => setVisible(!document.hidden);
-    // Spend more GPU resolution where there is room, while keeping mobile
-    // devices on a restrained cap to avoid trading smooth motion for pixels.
     const onViewport = () => {
-      const mobile = window.matchMedia("(max-width: 760px)").matches;
-      const ultraWide = window.matchMedia("(min-width: 2560px)").matches;
-      // High pixel density on large displays, but cap 4K rendering to protect
-      // GPU memory and keep camera motion smooth instead of allocating a full
-      // 2× render buffer across an entire 3840×2160 canvas.
-      setRenderDpr([1, mobile ? 1.25 : ultraWide ? 2.0 : 1.8]);
-      // Real shadow maps improve contact and depth on desktop, while phones
-      // keep the cheaper no-shadow renderer for more stable camera motion.
-      setShadowQuality(!mobile && window.matchMedia("(min-width: 1280px)").matches);
+      const w = window.innerWidth, h = window.innerHeight;
+      const longest = Math.max(w, h);
+      // At 16:9 this allocates 7680 by 4320. Bound both the long edge and
+      // total pixels for ultrawide, portrait and square windows.
+      const device = Math.min(window.devicePixelRatio, w <= 760 ? 1.5 : 2);
+      const pixels = ultra ? 7680 * 4320 : 3840 * 2160;
+      setRenderDpr(Math.min(limit / longest, Math.sqrt(pixels / (w*h)), ultra ? 7680 / longest : device));
     };
     onMotion();
     onVisibility();
@@ -1811,33 +1285,39 @@ export function CinematicStory() {
       window.removeEventListener("resize", queueUpdate);
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, []);
+  }, [ultra, limit]);
 
   return (
     <div ref={scrollRootRef} className="cinematic-story-scroll">
     <section ref={trackRef} className="cinematic-story-track" aria-label="Mahin Patel — a cinematic journey through code, systems, and robotics" data-chapter="opening">
-      <div className="cinematic-story-stage">
-        {motionAllowed ? (
-          <Canvas
-            shadows={shadowQuality}
-            dpr={renderDpr}
-            camera={{ position: [0, 0, 14], fov: 67, near: 0.1, far: 100 }}
-            gl={{ alpha: false, antialias: true, powerPreference: "high-performance" }}
-            onCreated={({ gl }) => {
-              // Filmic shoulder keeps wet highlights from clipping to white,
-              // while preserving shadow texture in the darker limestone.
-              gl.toneMapping = ACESFilmicToneMapping;
-              gl.toneMappingExposure = 1.08;
-              gl.outputColorSpace = SRGBColorSpace;
-            }}
-            frameloop={visible ? "always" : "never"}
-            fallback={<div className="cinema-cave-fallback" aria-hidden="true" />}
-          >
-            <Suspense fallback={null}><World progressRef={sceneProgress} branchChoice={branchChoice} /></Suspense>
-          </Canvas>
-        ) : <div className="cinema-cave-fallback" aria-hidden="true" />}
+      <div className="cinematic-story-stage" style={{ background: "center / cover url(" + grotto.src + ")" }}>
+        {motionAllowed && !lost && (
+          <SceneBoundary>
+            <Canvas
+              shadows={shadows}
+              dpr={renderDpr}
+              camera={{ position: [0, 0, 14], fov: 62, near: 0.1, far: 100 }}
+              gl={{ alpha: true, antialias: !ultra, powerPreference: "high-performance" }}
+              onCreated={({ gl }) => {
+                // Filmic shoulder keeps wet highlights from clipping to white,
+                // while preserving shadow texture in the darker limestone.
+                gl.domElement.addEventListener("webglcontextlost", () => setLost(true), { once: true });
+                gl.toneMapping = ACESFilmicToneMapping;
+                gl.toneMappingExposure = 1.23;
+                const context = gl.getContext();
+                const viewport = context.getParameter(context.MAX_VIEWPORT_DIMS) as Int32Array;
+                setLimit(Math.min(7680, gl.capabilities.maxTextureSize,
+                  context.getParameter(context.MAX_RENDERBUFFER_SIZE) as number, ...viewport));
+                gl.outputColorSpace = SRGBColorSpace;
+              }}
+              frameloop={visible ? "always" : "never"}
+            >
+              <Suspense fallback={null}><World progressRef={sceneProgress} branchChoice={branchChoice} /></Suspense>
+            </Canvas>
+          </SceneBoundary>
+        )}
         <div className="cinema-vignette" aria-hidden="true" />
-        <div className="cinema-atmosphere" aria-hidden="true" />
+        <div className="cinema-atmosphere" style={{ background: "linear-gradient(90deg,#02080fc4,transparent 64%)", mixBlendMode: "normal" }} aria-hidden="true" />
         <div className="cinema-film-grain" aria-hidden="true" />
         <div className="cinema-frame-lines" aria-hidden="true" />
 
