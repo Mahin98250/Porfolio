@@ -1296,11 +1296,12 @@ export function CinematicStory() {
     };
   }, [ultra, limit]);
 
+  const poster = "center / cover url(" + grotto.src + ")";
   return (
     <div ref={scrollRootRef} className="cinematic-story-scroll">
     <section ref={trackRef} className="cinematic-story-track" aria-label="Mahin Patel — a cinematic journey through code, systems, and robotics" data-chapter="opening">
-      <div className="cinematic-story-stage" style={{ background: "center / cover url(" + grotto.src + ")" }}>
-        {motionAllowed && !lost && (
+      <div className="cinematic-story-stage" style={{ background: poster }}>
+        {motionAllowed && !lost ? (
           <SceneBoundary>
             <Canvas
               shadows={shadows}
@@ -1324,6 +1325,10 @@ export function CinematicStory() {
               <Suspense fallback={null}><World progressRef={sceneProgress} branchChoice={branchChoice} /></Suspense>
             </Canvas>
           </SceneBoundary>
+        ) : (
+          <div className="cinema-cave-fallback" aria-hidden="true">
+            <div style={{ position: "absolute", inset: 0, background: poster }} />
+          </div>
         )}
         <div className="cinema-vignette" aria-hidden="true" />
         <div className="cinema-atmosphere" style={{ background: "linear-gradient(90deg,#02080fc4,transparent 64%)", mixBlendMode: "normal" }} aria-hidden="true" />
